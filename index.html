@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>公共留言板</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; font-family: 'Microsoft YaHei', sans-serif; }
+        body { background-color: #f0f2f5; padding: 20px; }
+        .container { max-width: 900px; margin: 0 auto; background-color: white; border-radius: 10px; box-shadow: 0 5px 15px rgba(0,0,0,0.1); }
+        header { background: linear-gradient(135deg, #6a11cb 0%, #2575fc 100%); color: white; padding: 25px 30px; text-align: center; }
+        h1 { font-size: 28px; margin-bottom: 8px; }
+        .main-content { display: flex; flex-wrap: wrap; padding: 20px; }
+        .left-panel, .right-panel { flex: 1; min-width: 300px; padding: 20px; }
+        .right-panel { border-left: 1px solid #eee; }
+        .form-group { margin-bottom: 20px; }
+        label { display: block; margin-bottom: 8px; font-weight: bold; }
+        input, textarea { width: 100%; padding: 12px; border: 1px solid #ddd; border-radius: 6px; font-size: 16px; }
+        textarea { height: 150px; resize: vertical; }
+        button { background: linear-gradient(to right, #6a11cb, #2575fc); color: white; border: none; padding: 14px 24px; border-radius: 6px; font-size: 16px; cursor: pointer; width: 100%; }
+        .messages-container { height: 500px; overflow-y: auto; border: 1px solid #eee; border-radius: 6px; padding: 15px; background-color: #f9f9f9; }
+        .message { background-color: white; border-left: 4px solid #2575fc; padding: 15px; margin-bottom: 15px; border-radius: 6px; }
+        footer { text-align: center; padding: 20px; color: #666; border-top: 1px solid #eee; }
+        .my-message { background-color: #f0f7ff; border-left: 4px solid #ff6b6b; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>Cloudflare 留言板</h1>
+            <p>无需服务器，完全免费。留言保存在 Cloudflare KV 中。</p>
+        </header>
+        
+        <div class="main-content">
+            <div class="left-panel">
+                <h2>发布新留言</h2>
+                <div id="statusMessage" style="padding: 12px; border-radius: 6px; margin-bottom: 15px; display: none;"></div>
+                
+                <div class="form-group">
+                    <label for="author">您的昵称：</label>
+                    <input type="text" id="author" placeholder="请输入昵称 (可选)">
+                </div>
+                
+                <div class="form-group">
+                    <label for="content">留言内容：</label>
+                    <textarea id="content" placeholder="请输入留言内容 (最多500字)" required></textarea>
+                </div>
+                
+                <button onclick="saveMessage()">发布留言</button>
+                
+                <div style="background-color: #e8f4fd; padding: 15px; margin-top: 20px; border-radius: 6px;">
+                    <p><strong>使用说明：</strong></p>
+                    <p>1. 输入昵称和留言内容后点击"发布留言"按钮</p>
+                    <p>2. 留言将保存在 Cloudflare KV 存储中</p>
+                    <p>3. 无需刷新页面，新留言自动显示</p>
+                    <p>4. 您发布的留言会显示为粉色背景</p>
+                </div>
+            </div>
+            
+            <div class="right-panel">
+                <h2>历史留言 <span id="myMessageCount" style="background: #ff6b6b; color: white; font-size: 12px; padding: 2px 8px; border-radius: 10px; display: none;">0</span></h2>
+                
+                <div class="messages-container" id="messagesContainer">
+                    正在加载留言...
+                </div>
+                
+                <div style="text-align: center; margin-top: 15px;">
+                    <button onclick="loadMessages()">刷新留言</button>
+                    <button onclick="scrollToMyMessages()" style="background: #ff6b6b; margin-left: 10px;">我的留言</button>
+                </div>
+            </div>
+        </div>
+        
+        <footer>
+            <p>© 2023 公共留言板 | 部署在 Cloudflare Pages | 消息总数: <span id="messageCount">0</span></p>
+            <p>所有留言永久保存在 Cloudflare KV 存储中</p>
+        </footer>
+    </div>
+
+    <script>
+        // 从本地存储获取/保存昵称
+        function getStoredNickname() {
+            return localStorage.getItem('messageBoardNickname') || '';
+        }
+        
+        function saveNickname(nickname) {
+            localStorage.setItem('messageBoardNickname', nickname);
+        }
+        
+        // 显示状态消息
+        function showStatus(message, type) {
+            const statusEl = document.getElementById('statusMessage');
+            statusEl.textContent = message;
+            statusEl.style.display = 'block';
+            statusEl.style.backgroundColor = type === 'success' ? '#d4edda' : '#f8d7da';
+            statusEl.style.color = type === 'success' ? '#155724' : '#721c24';
+            statusEl.style.border = type === 'success' ? '1px solid #c3e6cb' : '1px solid #f5c6cb';
+            
+            setTimeout(() => {
+                statusEl.style.display = 'none';
+            }, 3000);
+        }
+        
+        // 保存留言到 Cloudflare Worker
+        async function saveMessage() {
+            let author = document.getElementById('author').value.trim();
+            const content = document.getElementById('content').value.trim();
+            
+            if (!content) {
+                showStatus('请输入留言内容', 'error');
+                return;
+            }
+            
+            if (!author) {
+                author = getStoredNickname();
+                if (!author) {
+                    author = '匿名用户';
+                } else {
+                    document.getElementById('author').value = author;
+                }
+            }
+            
+            // 保存昵称到本地存储
+            if (author !== '匿名用户') {
+                saveNickname(author);
+            }
+            
+            try {
+                const response = await fetch('/api/save', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({
+                        author: author,
+                        content: content,
+                        time: new Date().toISOString()
+                    })
+                });
+                
+                const result = await response.json();
+                
+                if (result.success) {
+                    showStatus('留言发布成功！', 'success');
+                    document.getElementById('content').value = '';
+                    loadMessages(); // 刷新留言列表
+                } else {
+                    showStatus('留言发布失败：' + result.error, 'error');
+                }
+            } catch (error) {
+                console.error('提交留言失败:', error);
+                showStatus('网络错误，请稍后重试', 'error');
+            }
+        }
+        
+        // 从 Cloudflare Worker 加载留言
+        async function loadMessages() {
+            try {
+                const response = await fetch('/api/messages');
+                const data = await response.json();
+                
+                const container = document.getElementById('messagesContainer');
+                const messageCountEl = document.getElementById('messageCount');
+                const myMessageCountEl = document.getElementById('myMessageCount');
+                
+                const storedNickname = getStoredNickname();
+                let myMessageCount = 0;
+                
+                if (data.messages && data.messages.length > 0) {
+                    container.innerHTML = '';
+                    
+                    // 显示最新的留言在前面
+                    data.messages.reverse().forEach(msg => {
+                        const messageEl = document.createElement('div');
+                        messageEl.className = 'message';
+                        
+                        const time = new Date(msg.time).toLocaleString('zh-CN');
+                        
+                        // 检查是否是当前用户的留言
+                        const isMyMessage = storedNickname && msg.author === storedNickname;
+                        if (isMyMessage) {
+                            messageEl.classList.add('my-message');
+                            myMessageCount++;
+                        }
+                        
+                        messageEl.innerHTML = `
+                            <div style="display: flex; justify-content: space-between; margin-bottom: 8px; color: #666;">
+                                <span style="font-weight: bold; color: ${isMyMessage ? '#ff6b6b' : '#6a11cb'};">${msg.author}</span>
+                                <span style="color: #888;">${time}</span>
+                            </div>
+                            <div>${msg.content}</div>
+                        `;
+                        
+                        container.appendChild(messageEl);
+                    });
+                    
+                    messageCountEl.textContent = data.messages.length;
+                    
+                    // 更新我的留言计数
+                    if (myMessageCount > 0) {
+                        myMessageCountEl.textContent = myMessageCount;
+                        myMessageCountEl.style.display = 'inline-block';
+                    } else {
+                        myMessageCountEl.style.display = 'none';
+                    }
+                } else {
+                    container.innerHTML = '<div style="text-align: center; padding: 40px; color: #888;">暂无留言，快来发布第一条吧！</div>';
+                    messageCountEl.textContent = '0';
+                    myMessageCountEl.style.display = 'none';
+                }
+            } catch (error) {
+                console.error('加载留言失败:', error);
+                document.getElementById('messagesContainer').innerHTML = 
+                    '<div style="text-align: center; padding: 40px; color: #dc3545;">加载留言失败，请稍后重试。</div>';
+            }
+        }
+        
+        // 定位到我的留言
+        function scrollToMyMessages() {
+            const myMessages = document.querySelectorAll('.my-message');
+            if (myMessages.length > 0) {
+                myMessages[0].scrollIntoView({ behavior: 'smooth', block: 'center' });
+                
+                myMessages.forEach(msg => {
+                    msg.style.boxShadow = '0 2px 12px rgba(255, 107, 107, 0.3)';
+                    setTimeout(() => {
+                        msg.style.boxShadow = '';
+                    }, 2000);
+                });
+            } else {
+                showStatus('您还没有发布过留言', 'error');
+            }
+        }
+        
+        // 页面加载时初始化
+        window.onload = function() {
+            // 从本地存储加载昵称
+            const storedNickname = getStoredNickname();
+            if (storedNickname) {
+                document.getElementById('author').value = storedNickname;
+            }
+            
+            loadMessages();
+            
+            // 每10秒自动刷新留言
+            setInterval(loadMessages, 10000);
+        };
+    </script>
+</body>
+</html>
